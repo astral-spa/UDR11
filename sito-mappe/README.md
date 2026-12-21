@@ -97,3 +97,7 @@ Senza argomento lo script usa tutti gli zip della radice; con un percorso usa so
 ```bash
 python3 sito-mappe/build_data.py [percorso/GTFS.zip]
 ```
+
+## Versione per cellulari
+
+Stessa pagina e stesso indirizzo: fino a 760 px di larghezza (o su telefono in orizzontale) `template.html` mostra una vista alla volta (Linee, Mappa, Orari) con la barra in basso. La condizione è scritta due volte, nel foglio di stile e in `MOB` nello script: vanno cambiate insieme.
