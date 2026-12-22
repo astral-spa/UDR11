@@ -17,6 +17,8 @@ Grafica e funzioni sono le stesse dei siti delle altre UdR (base: UdR 5).
   - `udr11_L2_SCLPREF` *Scolastico sabato*;
   - `udr11_L3_SCLFEST` *Scolastico festivo*: la domenica;
   - `udr11_L4_Giovedi_Formia` *Giovedì*: corse del giovedì della linea B di Formia.
+  Se per una linea nello stesso giorno valgono più `service_id`, le loro corse sono unite in un solo quadro
+  (etichette in `ETICHETTE_GRUPPI`).
 - **Mappa** (sfondi Esri: stradale, topografica, grigio chiaro, satellite): percorsi della linea con frecce del
   senso di marcia, capolinea P/A, varianti di percorso evidenziabili, filtro per zone, schermo intero, stampa.
 - **Quadro orario** per calendario e direzione, con fermate principali o tutte; clic su una corsa per vederla

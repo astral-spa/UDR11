@@ -40,6 +40,15 @@ ETICHETTE = {
     "udr11_L2_SCLPREF": "Scolastico sabato",
     "udr11_L3_SCLFEST": "Scolastico festivo",
     "udr11_L4_Giovedi_Formia": "Giovedì",
+    "udr11_L1_SCLFERb": "24 e 31 dicembre",
+}
+# in alcune linee nello stesso giorno valgono più service_id insieme: le corse di quel giorno sono la somma di tutti e
+# stanno in un solo quadro (calendari_linea). Etichette di questi gruppi, solo per le linee in cui succede
+# (le altre combinazioni: etichette unite con «+»)
+ETICHETTE_GRUPPI = {
+    ("udr11_L1_SCLFER",): "Scolastico feriale, escluso giovedì",
+    ("udr11_L1_SCLFER", "udr11_L4_Giovedi_Formia"): "Scolastico giovedì",
+    ("udr11_L1_SCLFERb", "udr11_L4_Giov_Formia"): "24 e 31 dicembre",
 }
 
 # località scritte in testa al nome fermata ("MINTURNO | Via Appia # f4555", "FORMIA  Via Vitruvio  f4336 …")
@@ -337,6 +346,45 @@ def ymd(d):
     return d.strftime("%Y%m%d")
 
 
+def calendari_linea(svcs, servizi):
+    """Quadri di una linea: [(service_id del gruppo, codice del calendario)].
+
+    Se in nessun giorno valgono più service_id insieme, ogni service_id è un quadro. Altrimenti ogni gruppo di giorni
+    con gli stessi service_id attivi diventa un calendario (aggiunto a servizi) con tutte le corse di quei giorni."""
+    per_giorno = defaultdict(list)
+    for s in svcs:
+        for g in servizi[s]["date"]:
+            per_giorno[g].append(s)
+    if all(len(ss) == 1 for ss in per_giorno.values()):
+        return [((s,), s) for s in svcs]
+    gruppi = defaultdict(list)
+    for g in sorted(per_giorno):
+        gruppi[tuple(per_giorno[g])].append(g)
+    out = []
+    for gruppo, ds in gruppi.items():
+        label = " + ".join(servizi[s]["label"] for s in gruppo)
+        if len(gruppo) > 1 or ds != servizi[gruppo[0]]["date"]:  # giorni diversi da quelli del service_id da solo
+            label = ETICHETTE_GRUPPI.get(gruppo, label)
+        uguale = next((s for s, v in servizi.items() if v["label"] == label and v["date"] == ds), None)
+        if uguale:
+            out.append((gruppo, uguale))
+            continue
+        cid, n = "+".join(gruppo), 2
+        while cid in servizi:
+            cid, n = "+".join(gruppo) + f"#{n}", n + 1
+        # giorni del periodo, negli stessi giorni della settimana, in cui il calendario non vale
+        wd = {datetime.datetime.strptime(g, "%Y%m%d").weekday() for g in ds}
+        esclusi, d = [], datetime.datetime.strptime(ds[0], "%Y%m%d").date()
+        while ymd(d) <= ds[-1]:
+            if d.weekday() in wd and ymd(d) not in ds:
+                esclusi.append(ymd(d))
+            d += datetime.timedelta(days=1)
+        servizi[cid] = {"label": label, "dal": ds[0], "al": ds[-1], "esclusi": esclusi, "date": ds, "giorni": len(ds),
+                        "scol": label.startswith("Scolastico")}
+        out.append((gruppo, cid))
+    return out
+
+
 def build(zpath, inizio="00000000", fine="99999999"):
     """Dati del sito per un GTFS, con i calendari limitati al periodo inizio–fine (inclusi)."""
     zf = zipfile.ZipFile(zpath)
@@ -389,10 +437,6 @@ def build(zpath, inizio="00000000", fine="99999999"):
     used_svc = sorted((s for s in servizi if any(t["service_id"] == s for t in trips)),
                       key=lambda s: (ordine.index(s) if s in ordine else len(ordine), s))
     servizi = {s: servizi[s] for s in used_svc}
-    labels = Counter(v["label"] for v in servizi.values())
-    for s, v in servizi.items():  # due calendari con la stessa etichetta: si distinguono col codice
-        if labels[v["label"]] > 1:
-            v["label"] += f" ({s})"
     trips = [t for t in trips if t["service_id"] in servizi]
     if not trips:
         return None
@@ -452,6 +496,21 @@ def build(zpath, inizio="00000000", fine="99999999"):
                 aree[r["route_id"]] = nomi
     routes = sorted(routes, key=lambda r: natural(numero(r["route_short_name"])))
     colors = line_colors(len(routes))
+    cal_linea = {}  # route_id -> [(service_id del gruppo, codice del calendario)]
+    for r in routes:
+        svcs = {t["service_id"] for t in trips if t["route_id"] == r["route_id"]}
+        cal_linea[r["route_id"]] = calendari_linea([s for s in used_svc if s in svcs], servizi)
+    usati = {cid for gg in cal_linea.values() for _, cid in gg}
+    # i gruppi vicino al loro primo service_id
+    used_svc = sorted((s for s in servizi if s in usati), key=lambda s: used_svc.index(re.split(r"[+#]", s)[0]))
+    servizi = {s: servizi[s] for s in used_svc}
+    labels = Counter(v["label"] for v in servizi.values())
+    for s, v in servizi.items():  # due calendari con la stessa etichetta: si distinguono col codice
+        if labels[v["label"]] > 1:
+            v["label"] += f" ({s})"
+    for v in servizi.values():  # etichetta con le date («24 e 31 dicembre»): vale solo in quei giorni
+        if v["label"][:1].isdigit():
+            v.update(solo=True, scol=False, esclusi=[])
     linee = []
     for ri, r in enumerate(routes):
         rtrips = [t for t in trips if t["route_id"] == r["route_id"]]
@@ -460,7 +519,9 @@ def build(zpath, inizio="00000000", fine="99999999"):
         tabs = []
         groups = defaultdict(list)
         for t in rtrips:
-            groups[(t["service_id"], t["direction_id"] or "0")].append(t)
+            for gruppo, cid in cal_linea[r["route_id"]]:  # una corsa può stare in più calendari
+                if t["service_id"] in gruppo:
+                    groups[(cid, t["direction_id"] or "0")].append(t)
         for (svc, d), ts in sorted(groups.items(), key=lambda kv: (used_svc.index(kv[0][0]), kv[0][1])):
             tabs.append(make_tab(svc, d, ts, st_by_trip, stops, stop_idx, route_lines, comuni, timepoint))
         color = (r.get("route_color") or "").strip()
@@ -612,7 +673,7 @@ def main():
     feed = {"dal": dati[0]["periodo"]["dal"], "al": dati[-1]["periodo"]["al"]}
     for d in dati:
         d["feed"] = feed
-        n = sum(len(t["corse"]) for l in d["linee"] for t in l["tab"])
+        n = sum(len({c["id"] for t in l["tab"] for c in t["corse"]}) for l in d["linee"])
         print(f"GTFS: {d.pop('file')} — in vigore dal {d['periodo']['dal']} al {d['periodo']['al']}: "
               f"{len(d['linee'])} linee, {len(d['fermate'])} fermate, {n} corse")
 
